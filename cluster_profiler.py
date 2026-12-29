@@ -1,4 +1,4 @@
-# Author: Arkadiusz Pajda
+# Author: Arkadiusz Pajda <arkadiusz.pajda.97@onet.pl>
 # License: BSD 3 clause
 
 import numpy as np
@@ -12,12 +12,13 @@ from sklearn.impute import SimpleImputer
 from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score, silhouette_samples
 from sklearn.decomposition import PCA
+from umap import UMAP
 from sklearn.ensemble import RandomForestClassifier
 import matplotlib.pyplot as plt
 from matplotlib import cm
 
 AggFunc = Union[str, Callable[[pd.Series], float]]
-ColSpec = Union[AggFunc, List[AggFunc], List[Tuple[str, AggFunc]],
+ColSpec = Union[AggFunc, List[AggFunc], List[Tuple[str, AggFunc]], 
                 Dict[str, AggFunc]]
 
 
@@ -25,19 +26,19 @@ ColSpec = Union[AggFunc, List[AggFunc], List[Tuple[str, AggFunc]],
 class ClusterProfiler:
     """
     Minimalny pipeline:
-      - fit(df, method='baseline'|'pca'|'rf'|'umap'|'rf_umap', y_col=None)
+      - fit(df, method='baseline'|'pca'|'rf', y_col=None)
       - transform(df) -> df + ['cluster','pc1','pc2']
       - fit_transform(df, ...) -> jw. w jednym kroku
       - summarize_to_table(ds, ...) -> (ds_out, summary_table)
         * ds_out = df + ['cluster','pc1','pc2','cluster_title']
         * summary_table = ['cluster','cluster_title','n',
-        'distinctiveness_score','mean_KL',
+        'distinctiveness_score','mean_KL', 
         ...agg_spec..., ...computed...]
 
     ZASADY:
-      - Podsumowania: liczby = HIGH/LOW + mean (bez 'd');
+      - Podsumowania: liczby = HIGH/LOW + mean (bez 'd'); 
       kategorie = Lift.
-      - Jeśli agg_spec pusty/None → średnie dla wszystkich
+      - Jeśli agg_spec pusty/None → średnie dla wszystkich 
       num_features obecnych w ds.
     """
 
@@ -82,7 +83,7 @@ class ClusterProfiler:
         try:
             self._cat_pipe = Pipeline([
                 ("imputer", SimpleImputer(strategy="most_frequent")),
-                ("ohe", OneHotEncoder(handle_unknown="ignore",
+                ("ohe", OneHotEncoder(handle_unknown="ignore", 
                                       sparse_output=False))
             ])
         except TypeError:  # starsze sklearn
@@ -113,22 +114,14 @@ class ClusterProfiler:
             rs = np.random.RandomState(self.random_state)
             idx = rs.choice(X.shape[0], self.sample_size_for_k, replace=False)
             X_eval = X[idx]
-        best_k, best_score = None, -np.inf
-        self.silhouette_scores_ = {}
+        best_k, best_score = None, -1
         for k in self.k_range:
-            if k < 2 or k >= len(X_eval):
-                continue
-            km = KMeans(n_clusters=k, n_init=20,
+            km = KMeans(n_clusters=k, n_init=20, 
                         random_state=self.random_state)
             labels = km.fit_predict(X_eval)
-            if len(np.unique(labels)) < 2:
-                continue
             score = silhouette_score(X_eval, labels)
-            self.silhouette_scores_[k] = float(score)
             if score > best_score:
                 best_k, best_score = k, score
-        if best_k is None:
-            raise ValueError("No valid k for silhouette scoring. Check sample size and distinct rows.")
         return best_k
 
     def _top_rf_indices(self, top_k: int) -> List[int]:
@@ -136,14 +129,8 @@ class ClusterProfiler:
         name_to_idx = {f: i for i, f in enumerate(self._feat_names_)}
         return [name_to_idx[f] for f in top if f in name_to_idx]
 
-    def fit(self, df: pd.DataFrame, method: str = "baseline",
+    def fit(self, df: pd.DataFrame, method: str = "baseline", 
             y_col: Optional[str] = None):
-        if method in ("umap", "rf_umap"):
-            from umap import UMAP
-        if method in ("rf", "rf_umap") and y_col in self.num_features + self.cat_features:
-            raise ValueError("Exclude the target from clustering features.")
-        self.kmeans_ = self.pca_ = self.rf_importances_ = None
-        self.umap_ = self.umap_vis_ = None
         self.method_ = method
         X_full = self.preprocess.fit_transform(df)
         self._feat_names_ = self.preprocess.get_feature_names_out()
@@ -151,7 +138,7 @@ class ClusterProfiler:
         if method == "baseline":
             X_used = X_full
         elif method == "pca":
-            self.pca_ = PCA(n_components=self.pca_variance,
+            self.pca_ = PCA(n_components=self.pca_variance, 
                             random_state=self.random_state)
             X_used = self.pca_.fit_transform(X_full)
         elif method == "rf":
@@ -170,6 +157,8 @@ class ClusterProfiler:
             )
             X_used = X_full[:, self._top_rf_indices(self.rf_top_k)]
         elif method == "umap":
+            if UMAP is None:
+                raise ImportError("Zainstaluj umap-learn: pip install umap-learn")
             # embedding do klastrowania (10D)
             self.umap_ = UMAP(**self.umap_params).fit(X_full)
             X_used = self.umap_.transform(X_full)
@@ -177,6 +166,8 @@ class ClusterProfiler:
             self.umap_vis_ = UMAP(**self.umap_vis_params).fit(X_full)
 
         elif method == "rf_umap":
+            if UMAP is None:
+                raise ImportError("Zainstaluj umap-learn: pip install umap-learn")
             if not y_col or y_col not in df.columns:
                 raise ValueError("Dla 'rf_umap' podaj y_col (0/1).")
             # RF → wybór cech
@@ -197,12 +188,12 @@ class ClusterProfiler:
             X_used = self.umap_.transform(X_rf)
             self.umap_vis_ = UMAP(**self.umap_vis_params).fit(X_rf)
         else:
-            raise ValueError("Choose baseline, pca, rf, umap or rf_umap.")
+            raise ValueError("method ∈ {'baseline','pca','rf'}")
 
         k = self._choose_k(X_used)
-        self.kmeans_ = KMeans(n_clusters=k, n_init=20,
+        self.kmeans_ = KMeans(n_clusters=k, n_init=20, 
                               random_state=self.random_state).fit(X_used)
-        self.pca_vis_ = PCA(n_components=min(2, X_used.shape[1]),
+        self.pca_vis_ = PCA(n_components=2, 
                             random_state=self.random_state).fit(X_used)
         return self
 
@@ -273,21 +264,20 @@ class ClusterProfiler:
                     )
             X2d = self.pca_vis_.transform(X_used)
 
-        out["pc1"] = X2d[:, 0]
-        out["pc2"] = X2d[:, 1] if X2d.shape[1] > 1 else 0.0
+        out["pc1"], out["pc2"] = X2d[:, 0], X2d[:, 1]
         return out
 
     def fit_transform(
-            self,
-            df: pd.DataFrame,
-            method: str = "baseline",
+            self, 
+            df: pd.DataFrame, 
+            method: str = "baseline", 
             y_col: Optional[str] = None
             ) -> pd.DataFrame:
         """
-        Skrót: fit(...), a potem transform(...).
+        Skrót: fit(...), a potem transform(...). 
         Zwraca ds = df + ['cluster','pc1','pc2'].
-        - method: 'baseline' | 'pca' | 'rf' | 'umap' | 'rf_umap'
-        - y_col: dla 'rf' i 'rf_umap'
+        - method: 'baseline' | 'pca' | 'rf'
+        - y_col: tylko dla method='rf' 
         (kolumna 0/1 do selekcji cech)
         """
         self.fit(df, method=method, y_col=y_col)
@@ -297,7 +287,7 @@ class ClusterProfiler:
     # ---------- helpers ----------
     @staticmethod
     def _cohen_d(m1, s1, n1, m2, s2, n2) -> Optional[float]:
-        if (any(pd.isna(v) for v in [m1, s1, n1, m2, s2, n2])
+        if (any(pd.isna(v) for v in [m1, s1, n1, m2, s2, n2]) 
             or n1 < 2 or n2 < 2):
             return None
         denom = (n1 + n2 - 2)
@@ -319,13 +309,46 @@ class ClusterProfiler:
         mask = (p > 0) & (q > 0)
         return float(np.sum(p[mask] * np.log(p[mask] / q[mask])))
 
+    @staticmethod
+    def _normalize_colspec(
+        col: str, 
+        spec: ColSpec
+        ) -> Dict[str, Tuple[str, AggFunc]]:
+        """
+        Konwertuj spec kolumny 
+        do named-agg: {'col__alias': (col, func), ...}
+        """
+        named = {}
+        def add(alias: str, func: AggFunc): named[
+            f"{col}__{alias}"
+            ] = (col, func)
+        if isinstance(spec, dict):
+            for alias, func in spec.items():
+                add(str(alias), func)
+        elif isinstance(spec, (list, tuple)):
+            for item in spec:
+                if isinstance(item, tuple) and len(item) == 2:
+                    alias, func = item
+                    add(str(alias), func)
+                elif isinstance(item, str):
+                    add(item, item)
+                else:
+                    add(getattr(item, "__name__", "func"), item)
+        else:
+            if isinstance(spec, str):
+                add(spec, spec)
+            else:
+                add(getattr(spec, "__name__", "func"), spec)
+        return named
+
+    # ---------- ONE-STOP: summary + tabela ----------
     def summarize_to_table(
         self,
         ds: pd.DataFrame,
         num_features: List[str],
         cat_features: List[str],
         agg_spec: Optional[Dict[str, ColSpec]] = None,
-        computed: Optional[Dict[str, Callable[[pd.DataFrame],
+        computed: Optional[Dict[str, Callable[[pd.DataFrame], 
                                               pd.Series]]] = None,
         # progi/format dla summary:
         max_num: int = 2,
@@ -341,10 +364,10 @@ class ClusterProfiler:
         Zwraca:
         ds_out: = ds (bez żadnych „tytułów”, nic nie dorzucamy)
         summary_table: ['cluster','summary','n',
-        'distinctiveness_score','mean_KL',
+        'distinctiveness_score','mean_KL', 
         <agg_spec...>, <computed...>]
         - 'summary' to pełny tekst z summarize() (bez skracania).
-        - jeśli agg_spec jest None/puste -> mean
+        - jeśli agg_spec jest None/puste -> mean 
         dla wszystkich num_features obecnych w ds.
         """
         clcol = self.cluster_col_name
@@ -389,7 +412,7 @@ class ClusterProfiler:
                             .reset_index().rename(columns={clcol: "cluster"}))
                 # zaokrąglij liczby
                 for c in agged.columns:
-                    if (c != "cluster"
+                    if (c != "cluster" 
                         and pd.api.types.is_numeric_dtype(agged[c])):
                         agged[c] = agged[c].round(round_digits)
                 out = out.merge(agged, on="cluster", how="left")
@@ -423,9 +446,9 @@ class ClusterProfiler:
         """
         Zwraca:
         - summaries: {cluster -> pełny tekst summary}
-        - scores_df: DataFrame z metrykami: cluster,
+        - scores_df: DataFrame z metrykami: cluster, 
         distinctiveness_score, mean_KL
-        NUM: filtrujemy po |d| >= min_num_effect (Cohen's d),
+        NUM: filtrujemy po |d| >= min_num_effect (Cohen's d), 
         ale w tekście NIE pokazujemy 'd' — tylko HIGH/LOW + mean.
         CAT: pokazujemy udziały i Lift (słowo 'Lift', nie 'L').
         """
@@ -450,7 +473,19 @@ class ClusterProfiler:
         }
 
         def _pretty(col: str) -> str:
-            return col.replace("_", " ").title()
+            mapping = {
+                "ttv": "TTV",
+                "ttv_per_pax": "TTV per client",
+                "pax": "Group size (PAX)",
+                "daytostart": "Lead time (days)",
+                "pred_score": "Prediction score",
+                "kanal": "Channel",
+                "is_exotic": "Exotic",
+                "country_name": "Destination",
+                "new_contractor_name": "Tour operator",
+                "style": "Style",
+            }
+            return mapping.get(col, col.replace("_", " ").title())
 
         summaries, score_rows = {}, []
         for cl, grp in ds.groupby(clcol, dropna=False):
@@ -503,12 +538,12 @@ class ClusterProfiler:
                         score = (1 if lift > 1 else 0) * 10 + share * delta
                         arrow = "↑" if lift > 1 else "↓"
                         picks.append(
-                            (score,
+                            (score, 
                              f"{val} {arrow} ({share:.0%}, Lift={lift:.2f})")
                              )
                 if picks:
-                    picks = sorted(picks,
-                                   key=lambda z: z[0],
+                    picks = sorted(picks, 
+                                   key=lambda z: z[0], 
                                    reverse=True)[:max_cat_per_feature]
                     bullets.append(
                         f"{_pretty(c)}: " + ", ".join([p[1] for p in picks])
@@ -537,13 +572,13 @@ class ClusterProfiler:
 
     @staticmethod
     def _normalize_colspec(
-        col: str,
+        col: str, 
         spec: ColSpec
         ) -> Dict[str, Tuple[str, AggFunc]]:
         """
-        Zamienia spec dla jednej kolumny na dict:
+        Zamienia spec dla jednej kolumny na dict: 
         {"<col>__<alias>": (col, func), ...}
-        Wspiera: stringi ('mean'), callable,
+        Wspiera: stringi ('mean'), callable, 
         listy mieszane, dict alias->func, listy (alias, func).
         """
         named = {}
@@ -568,7 +603,7 @@ class ClusterProfiler:
             else:
                 add(getattr(spec, "__name__", "func"), spec)
         return named
-
+    
 # 1) PCA/UMAP 2D scatter
     @staticmethod
     def plot_clusters_2d(ds: pd.DataFrame, cluster_col="cluster", title=None,
@@ -640,3 +675,91 @@ class ClusterProfiler:
         plt.xticks(rotation=0); plt.legend(title=label_col, frameon=False)
         plt.grid(axis="y", alpha=0.2); plt.tight_layout(); plt.show()
         return tab
+
+
+#%%
+# 1. Co się dzieje, gdy używasz method="rf"
+
+# 👉 wtedy w grę wchodzi feature selection 
+# (selekcja cech) przez RandomForest:
+
+#Preprocessing
+#Wszystkie numeryczne kolumny są imputowane 
+# (mediana) i standaryzowane, a kategoryczne – 
+# zamieniane na one-hot encodery. 
+# Powstaje więc macierz cech X_full.
+
+#RandomForestClassifier
+#Jeśli podasz y_col (np. returned jako 0/1), 
+# to na X_full trenuje się klasyfikator RandomForest.
+#RandomForest ma wbudowaną miarę ważności 
+# cech (feature importance), która mówi, 
+# jak mocno dana cecha pomaga w przewidywaniu celu.
+
+#Top-K cech
+#Z rankingu cech wybierane jest np. TOP-40 (parametr rf_top_k). 
+# Tylko te kolumny zostają użyte do klastrowania.
+
+#Clustering
+#Dopiero na tych cechach (X_used) 
+# uruchamiasz KMeans → dostajesz podział na klastry.
+
+#💡 Efekt: klastrowanie nie bierze pod uwagę wszystkich zmiennych, 
+# tylko te najbardziej istotne dla zadanego celu (y_col).
+#Czyli to nie jest „czyste” unsupervised learning, 
+# tylko taki semi-supervised clustering — 
+# kształtujesz przestrzeń pod kątem zmiennej, 
+# która Cię interesuje.
+
+if __name__ == "__main__":
+    if False: 
+        df = None
+            # upewnij się, że masz boolean:
+        df["returned"] = df["returnat"].notna()
+
+        num_features=["ttv","ttv_per_pax","pax","daytostart","pred_score"]
+        cat_features=["style","kanal","is_exotic","country_name"]
+
+        # 1) klastrowanie
+        cp = ClusterProfiler(num_features=num_features, 
+                            cat_features=cat_features, 
+                            cluster_col_name="cluster")
+        ds = cp.fit_transform(df, method="rf", y_col="returned")
+
+        # 2) summary_table z pełnym summary + agregaty + computed
+        agg_spec = {
+            "ttv": "sum",                 # suma TTV
+            "pred_score": "mean",         # średni pred_score
+            "returned": ["mean", "sum"],  # liczba powrotów i odsetek
+            "size": "size"                # liczba numerów
+        }
+        computed = {
+            # expected = avg(pred_score) * n
+            "expected": lambda d: (
+                d.get("pred_score__mean", 0).fillna(0) * d.get("n", 0)
+                ).round().astype("Int64")
+        }
+
+        ds, summary_table = cp.summarize_to_table(
+            ds,
+            num_features=num_features + ["pred_score"],
+            cat_features=cat_features,
+            agg_spec=agg_spec,
+            computed=computed,
+            max_num=2,
+            min_num_effect=0.40,
+            min_cat_lift_delta=0.30,
+            min_cat_share=0.15,
+            max_cat_per_feature=3,
+            max_chars=360
+        )
+
+        # 2D podgląd klastrów
+        cp.plot_clusters_2d(ds, cluster_col="cluster", title="RF+UMAP → KMeans: clusters")
+
+        # Silhouette w przestrzeni 2D (pc1/pc2 z UMAP-vis)
+        cp.plot_silhouette_from_2d(ds, cluster_col="cluster")
+
+        # Rozkład etykiety 'returned' w klastrach (procentowo) + zwrot tabeli
+        mix = cp.plot_label_mix(ds, label_col="returned", cluster_col="cluster", normalize=True)
+        print(mix.round(3))
